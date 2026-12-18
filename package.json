@@ -1,0 +1,11 @@
+{
+  "name": "ammos-estiatorio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ammos Estiatorio website and reservation system",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}
