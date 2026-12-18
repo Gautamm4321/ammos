@@ -373,277 +373,424 @@ if (currentPath === "/book-a-table/") {
   document.body.style.paddingBottom = "0";
 }
 
-/* ---------------- Reservation widget ---------------- */
-
+/* ---------------- Reservation widget (email-based, no backend) ---------------- */
+/*
+ * Bookings are saved to a Google Sheet and emailed (restaurant alert + guest thank-you).
+ * Setup: see booking-sheet/SETUP.txt. Paste the Apps Script web app URL below.
+ * Until then, the form falls back to an "Email my request" button.
+ */
+const BOOKING_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzyg8--kGffbSnTDaJpB3JLw3oJAX-IJ1xO9uWN_ixR3zwbfI2z1KqYsWmC1kH2dlqhFw/exec";
+const RESTAURANT_EMAIL = "info@ammosny.com";
 const PHONE_TEXT = "212.922.9999";
+
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
 ));
 
+/* --- Opening hours (New York time), ported client-side so no server is needed --- */
+const HOURS = {
+  0: { open: 14 * 60, close: 22 * 60 },        // Sun  2:00pm–10:00pm
+  1: { open: 11 * 60, close: 22 * 60 + 45 },   // Mon 11:00am–10:45pm
+  2: { open: 11 * 60, close: 22 * 60 + 45 },
+  3: { open: 11 * 60, close: 22 * 60 + 45 },
+  4: { open: 11 * 60, close: 22 * 60 + 45 },
+  5: { open: 11 * 60, close: 22 * 60 + 45 },
+  6: { open: 14 * 60, close: 22 * 60 },        // Sat  2:00pm–10:00pm
+};
+const LAST_SEATING_BUFFER = 75;   // minutes before close for the last seating
+const SLOT_MINUTES = 30;          // gap between bookable times
+const SEATING_MINUTES = 105;      // how long a table is held
+const MIN_LEAD_MINUTES = 60;      // minimum notice for a same-day booking
+const ADVANCE_DAYS = 90;          // how far ahead guests may book
+const MAX_PARTY = 10;             // largest party bookable online
+
 const partyLabel = (n) => `${n} ${Number(n) === 1 ? "guest" : "guests"}`;
 
+function weekdayOf(dateStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
 function longDate(dateStr) {
+  if (!dateStr) return "";
   const [y, m, d] = dateStr.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", {
-    timeZone: "UTC", weekday: "long", month: "long", day: "numeric",
+    timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric",
   });
 }
 
-function todayInNewYork() {
+function minutesToLabel(min) {
+  const h24 = Math.floor(min / 60);
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(min % 60).padStart(2, "0")} ${h24 < 12 ? "AM" : "PM"}`;
+}
+function minutesToHHMM(min) {
+  return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+}
+
+function nowInNewYork() {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
-    }).formatToParts(new Date()).map((part) => [part.type, part.value])
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(new Date()).map((p) => [p.type, p.value])
   );
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    minutes: Number(parts.hour) * 60 + Number(parts.minute),
+  };
+}
+const todayInNewYork = () => nowInNewYork().date;
+
+function addDays(dateStr, days) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
 
-async function callApi(url, options = {}) {
-  const response = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  let payload = null;
-  try { payload = await response.json(); } catch { /* non-JSON error page */ }
-  if (!response.ok) {
-    const message = payload && payload.error
-      ? payload.error
-      : `We could not reach our booking system. Please call ${PHONE_TEXT}.`;
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
+/* Every bookable time (in minutes) for a date, trimmed for same-day lead time. */
+function timesFor(dateStr) {
+  if (!dateStr) return [];
+  const hours = HOURS[weekdayOf(dateStr)];
+  if (!hours) return [];
+  const now = nowInNewYork();
+  const earliest = dateStr === now.date ? now.minutes + MIN_LEAD_MINUTES : -1;
+  const last = hours.close - LAST_SEATING_BUFFER;
+  const times = [];
+  for (let t = hours.open; t <= last; t += SLOT_MINUTES) {
+    if (t >= earliest) times.push(t);
   }
-  return payload;
+  return times;
 }
+
+function makeReference(dateStr) {
+  const compact = (dateStr || todayInNewYork()).replace(/-/g, "");
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `AM-${compact}-${rand}`;
+}
+
+/* --- Calendar helpers for the confirmation screen --- */
+function calendarLinks(b) {
+  const startMin = b.timeMin;
+  const endMin = startMin + SEATING_MINUTES;
+  const ymd = b.date.replace(/-/g, "");
+  const endYmd = endMin >= 24 * 60 ? addDays(b.date, 1).replace(/-/g, "") : ymd;
+  const em = endMin % (24 * 60);
+  const start = `${ymd}T${minutesToHHMM(startMin).replace(":", "")}00`;
+  const end = `${endYmd}T${minutesToHHMM(em).replace(":", "")}00`;
+  const title = encodeURIComponent("Table at Ammos Estiatorio");
+  const loc = encodeURIComponent("52 Vanderbilt Avenue, New York, NY 10017");
+  const details = encodeURIComponent(`Reservation ${b.ref} for ${partyLabel(b.seats)}.`);
+  const google = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${start}/${end}&ctz=America/New_York&location=${loc}&details=${details}`;
+
+  const ics = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Ammos Estiatorio//Reservation//EN",
+    "BEGIN:VEVENT", `UID:${b.ref}@ammosny.com`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+    `DTSTART;TZID=America/New_York:${start}`, `DTEND;TZID=America/New_York:${end}`,
+    "SUMMARY:Table at Ammos Estiatorio",
+    "LOCATION:52 Vanderbilt Avenue\\, New York\\, NY 10017",
+    `DESCRIPTION:Reservation ${b.ref} for ${partyLabel(b.seats)}.`,
+    "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+  const icsHref = `data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}`;
+  return { google, icsHref };
+}
+
+function mailtoFallback(b) {
+  const lines = [
+    "New table reservation", "",
+    `Reference: ${b.ref}`,
+    `Name: ${b.name}`,
+    `Email: ${b.email}`,
+    `Phone: ${b.phone}`,
+    `Date: ${longDate(b.date)}`,
+    `Time: ${b.timeLabel}`,
+    `Guests: ${b.seats}`,
+    `Special requests: ${b.notes || "—"}`,
+  ];
+  return `mailto:${RESTAURANT_EMAIL}?subject=${encodeURIComponent("Table reservation — " + b.name)}&body=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+async function sendReservationEmail(b) {
+  if (!BOOKING_SCRIPT_URL || BOOKING_SCRIPT_URL.startsWith("YOUR_")) {
+    return { ok: false, reason: "nokey" };
+  }
+  try {
+    // Apps Script web apps don't return CORS headers, so the response can't be read.
+    // A resolved request means the booking reached the script; the script handles emails.
+    await fetch(BOOKING_SCRIPT_URL, {
+      method: "POST",
+      mode: "no-cors",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        ref: b.ref,
+        name: b.name,
+        email: b.email,
+        phone: b.phone,
+        date: b.date,
+        dateLong: longDate(b.date),
+        timeLabel: b.timeLabel,
+        seats: b.seats,
+        notes: b.notes,
+      }),
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const phoneDigits = (v) => String(v || "").replace(/[^\d]/g, "");
 
 function createBookingWidget(mount) {
   const state = {
-    step: "search",
-    party: 2,
-    date: todayInNewYork(),
-    time: null,
-    slots: [],
-    booking: null,
-    error: "",
+    step: 1,
+    date: "",
+    time: "",            // "HH:MM"
+    seats: 2,
+    name: "", email: "", phone: "", notes: "",
+    ref: "",
     busy: false,
+    sendResult: null,    // {ok} | {ok:false, reason}
+    errors: {},
   };
 
-  const setState = (changes) => {
-    Object.assign(state, changes);
-    render();
-  };
+  const setState = (changes) => { Object.assign(state, changes); render(); };
 
-  function header(title, sub) {
+  const minDate = todayInNewYork();
+  const maxDate = addDays(minDate, ADVANCE_DAYS);
+
+  function brand() {
     return `
       <img class="reserve-logo" src="/assets/logo.svg" alt="Ammos Estiatorio">
-      <h2 class="reserve-title" id="reserve-title">${escapeHtml(title)}</h2>
-      <p class="reserve-sub">${escapeHtml(sub)}</p>
+      <h2 class="reserve-title" id="reserve-title">Reservations</h2>
+      <p class="reserve-sub">52 Vanderbilt Avenue · Midtown Manhattan</p>
       <hr class="reserve-rule">`;
   }
 
-  function errorBlock() {
-    return state.error ? `<p class="booking-error" role="alert">${escapeHtml(state.error)}</p>` : "";
+  function stepper() {
+    const labels = ["Date & time", "Details", "Check out"];
+    const current = state.step === "done" ? 4 : state.step;
+    return `<ol class="rz-steps">${labels.map((label, i) => {
+      const n = i + 1;
+      const cls = n === current ? "is-current" : (n < current ? "is-done" : "");
+      return `<li class="rz-step ${cls}" data-goto="${n}"><span class="rz-step-num">${n}</span><span class="rz-step-label">${label}</span></li>`;
+    }).join("")}</ol>`;
   }
 
-  function searchStep() {
-    const options = Array.from({ length: 10 }, (_, i) => i + 1)
-      .map((n) => `<option value="${n}"${n === state.party ? " selected" : ""}>${partyLabel(n)}</option>`)
-      .join("");
+  function stepDateTime() {
+    const seatOptions = Array.from({ length: MAX_PARTY }, (_, i) => i + 1)
+      .map((n) => `<option value="${n}"${n === state.seats ? " selected" : ""}>${partyLabel(n)}</option>`).join("");
+
+    const times = timesFor(state.date);
+    let timeControl;
+    if (!state.date) {
+      timeControl = `<select name="time" disabled><option>Choose a date first</option></select>`;
+    } else if (!times.length) {
+      timeControl = `<select name="time" disabled><option>No times left — pick another date</option></select>`;
+    } else {
+      timeControl = `<select name="time" required>
+        <option value="" ${state.time ? "" : "selected"} disabled>Select a time</option>
+        ${times.map((t) => { const hhmm = minutesToHHMM(t); return `<option value="${hhmm}"${hhmm === state.time ? " selected" : ""}>${minutesToLabel(t)}</option>`; }).join("")}
+      </select>`;
+    }
+
+    const chip = state.date && state.time
+      ? `<p class="rz-chip">📅 Booking on ${escapeHtml(longDate(state.date))} · ${escapeHtml(minutesToLabel(hhmmToMin(state.time)))}</p>` : "";
+
     return `
-      ${header("Reservations", "52 Vanderbilt Avenue · Midtown Manhattan")}
-      <form class="reserve-form" data-step="search" novalidate>
-        <label class="reserve-field">
-          <span>Number of People</span>
-          <span class="reserve-control">${reserveIcons.people}
-            <select name="party" autofocus>${options}</select>
+      <form class="reserve-form rz-form" data-step="1" novalidate>
+        <label class="reserve-field"><span>Date</span>
+          <span class="reserve-control">
+            <input name="date" type="date" value="${escapeHtml(state.date)}" min="${minDate}" max="${maxDate}" required>
           </span>
         </label>
-        <label class="reserve-field">
-          <span>Date</span>
-          <span class="reserve-control">${reserveIcons.date}
-            <input name="date" type="date" value="${escapeHtml(state.date)}" min="${escapeHtml(todayInNewYork())}" required>
-          </span>
+        <label class="reserve-field"><span>Choose a Time</span>
+          <span class="reserve-control">${timeControl}</span>
         </label>
-        ${errorBlock()}
-        <button class="button reserve-submit" type="submit"${state.busy ? " disabled" : ""}>
-          ${state.busy ? "Checking…" : "Find a Table"}
-        </button>
-        <p class="reserve-hint">Parties over 10? Our
-          <a href="/book-an-event/">events team</a> will look after you.</p>
+        <label class="reserve-field"><span>Number of People</span>
+          <span class="reserve-control"><select name="seats">${seatOptions}</select></span>
+        </label>
+        ${chip}
+        <p class="rz-venue">The venue is located at 52 Vanderbilt Ave, New York, NY 10017, USA.</p>
+        ${state.errors.step1 ? `<p class="booking-error" role="alert">${escapeHtml(state.errors.step1)}</p>` : ""}
+        <div class="rz-nav">
+          <span></span>
+          <button class="button rz-next" type="submit">Next ›</button>
+        </div>
+        <p class="reserve-hint">Parties over ${MAX_PARTY}? Our <a href="/book-an-event/">events team</a> will look after you.</p>
       </form>`;
   }
 
-  function timesStep() {
-    const open = state.slots.filter((slot) => slot.available);
-    const body = open.length
-      ? `<div class="slot-grid" role="group" aria-label="Available times">
-          ${state.slots.map((slot) => `
-            <button type="button" class="slot${slot.available ? "" : " is-full"}"
-              data-time="${escapeHtml(slot.time)}"${slot.available ? "" : " disabled"}>
-              ${escapeHtml(slot.label)}
-            </button>`).join("")}
-        </div>`
-      : `<p class="booking-empty">No tables left for ${escapeHtml(partyLabel(state.party))} that day.
-          Try another date, or call us on <a href="tel:+12129229999">${PHONE_TEXT}</a>.</p>`;
-
-    return `
-      ${header("Choose a Time", `${longDate(state.date)} · ${partyLabel(state.party)}`)}
-      ${errorBlock()}
-      ${body}
-      <button type="button" class="booking-back" data-back="search">← Change date or party</button>`;
+  function fieldError(key) {
+    return state.errors[key] ? `<em class="rz-field-error">${escapeHtml(state.errors[key])}</em>` : "";
   }
 
-  function guestStep() {
-    const chosen = state.slots.find((slot) => slot.time === state.time);
+  function stepDetails() {
     return `
-      ${header("Your Details", `${longDate(state.date)} · ${chosen ? chosen.label : ""} · ${partyLabel(state.party)}`)}
-      <form class="reserve-form" data-step="guest" novalidate>
-        <label class="reserve-field">
-          <span>Full Name</span>
-          <span class="reserve-control is-plain"><input name="name" autocomplete="name" required autofocus></span>
+      <form class="reserve-form rz-form" data-step="2" novalidate>
+        <label class="reserve-field"><span>Full Name</span>
+          <span class="reserve-control is-plain"><input name="name" autocomplete="name" value="${escapeHtml(state.name)}" required></span>
+          ${fieldError("name")}
         </label>
-        <label class="reserve-field">
-          <span>Email</span>
-          <span class="reserve-control is-plain"><input name="email" type="email" autocomplete="email" required></span>
+        <label class="reserve-field"><span>Email</span>
+          <span class="reserve-control is-plain"><input name="email" type="email" autocomplete="email" value="${escapeHtml(state.email)}" required></span>
+          ${fieldError("email")}
         </label>
-        <label class="reserve-field">
-          <span>Phone</span>
-          <span class="reserve-control is-plain"><input name="phone" type="tel" autocomplete="tel" required></span>
+        <label class="reserve-field"><span>Phone</span>
+          <span class="reserve-control is-plain"><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(state.phone)}" required></span>
+          ${fieldError("phone")}
         </label>
-        <label class="reserve-field">
-          <span>Anything we should know <em>· Optional</em></span>
+        <label class="reserve-field"><span>Anything we should know <em>· Optional</em></span>
           <span class="reserve-control is-plain">
-            <textarea name="notes" rows="2" maxlength="500" placeholder="Allergies, celebrations, seating preference"></textarea>
+            <textarea name="notes" rows="3" maxlength="500" placeholder="Allergies, celebrations, seating preference">${escapeHtml(state.notes)}</textarea>
           </span>
         </label>
         <input type="text" name="website" class="reserve-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
-        ${errorBlock()}
-        <button class="button reserve-submit" type="submit"${state.busy ? " disabled" : ""}>
-          ${state.busy ? "Booking…" : "Confirm Booking"}
-        </button>
-        <button type="button" class="booking-back" data-back="times">← Choose another time</button>
+        <div class="rz-nav">
+          <button class="rz-prev" type="button" data-back="1">‹ Prev</button>
+          <button class="button rz-next" type="submit">Next ›</button>
+        </div>
       </form>`;
   }
 
-  function doneStep() {
-    const booking = state.booking;
+  function stepReview() {
+    const rows = [
+      ["Date", longDate(state.date)],
+      ["Time", minutesToLabel(hhmmToMin(state.time))],
+      ["Party", partyLabel(state.seats)],
+      ["Name", state.name],
+      ["Email", state.email],
+      ["Phone", state.phone],
+    ];
+    if (state.notes) rows.push(["Anything we should know", state.notes]);
     return `
-      ${header("Table Confirmed", `Confirmation ${booking.id}`)}
-      <dl class="booking-summary">
-        <div><dt>Date</dt><dd>${escapeHtml(longDate(booking.date))}</dd></div>
-        <div><dt>Time</dt><dd>${escapeHtml(booking.label)}</dd></div>
-        <div><dt>Party</dt><dd>${escapeHtml(partyLabel(booking.partySize))}</dd></div>
-        <div><dt>Name</dt><dd>${escapeHtml(booking.name)}</dd></div>
-      </dl>
-      <p class="reserve-hint">A confirmation is on its way to your inbox. Tables are held for 15 minutes.
-        To change anything, call us on <a href="tel:+12129229999">${PHONE_TEXT}</a>.</p>
-      <button type="button" class="booking-back" data-back="search">Book another table</button>`;
+      <div class="rz-form">
+        <dl class="booking-summary rz-review">
+          ${rows.map(([dt, dd]) => `<div><dt>${escapeHtml(dt)}</dt><dd>${escapeHtml(dd)}</dd></div>`).join("")}
+        </dl>
+        ${state.errors.submit ? `<p class="booking-error" role="alert">${escapeHtml(state.errors.submit)}</p>` : ""}
+        <div class="rz-nav">
+          <button class="rz-prev" type="button" data-back="2"${state.busy ? " disabled" : ""}>‹ Prev</button>
+          <button class="button rz-complete" type="button" data-complete${state.busy ? " disabled" : ""}>${state.busy ? "Sending…" : "Complete reservation"}</button>
+        </div>
+      </div>`;
   }
 
-  function cancelledStep() {
+  function stepDone() {
+    const b = {
+      ref: state.ref, date: state.date, time: state.time,
+      timeMin: hhmmToMin(state.time), timeLabel: minutesToLabel(hhmmToMin(state.time)),
+      seats: state.seats, name: state.name, email: state.email, phone: state.phone, notes: state.notes,
+    };
+    const cal = calendarLinks(b);
+    const sent = state.sendResult && state.sendResult.ok;
+    const banner = sent
+      ? `<p class="rz-confirm-lead">Thank you for booking with us. Your request has been sent to the restaurant — please check your email for further reference.</p>`
+      : `<p class="rz-confirm-lead">Thank you — your reservation is ready. To make sure the restaurant receives it, tap the button below to send it from your email app.</p>`;
+    const fallbackBtn = sent ? "" : `<a class="button rz-complete" href="${mailtoFallback(b)}">Email my request ›</a>`;
     return `
-      ${header("Booking Cancelled", `Confirmation ${state.booking.id}`)}
-      <p class="booking-empty">Your table on ${escapeHtml(longDate(state.booking.date))} at
-        ${escapeHtml(state.booking.label)} has been released. We hope to see you another time.</p>
-      <button type="button" class="booking-back" data-back="search">Book a new table</button>`;
+      <div class="rz-form rz-confirm">
+        <div class="rz-confirm-badge" aria-hidden="true">✓</div>
+        ${banner}
+        <p class="rz-ref">Reference number: <strong>${escapeHtml(state.ref)}</strong></p>
+        <dl class="booking-summary rz-review">
+          <div><dt>Date</dt><dd>${escapeHtml(longDate(state.date))}</dd></div>
+          <div><dt>Time</dt><dd>${escapeHtml(b.timeLabel)}</dd></div>
+          <div><dt>Guests</dt><dd>${escapeHtml(partyLabel(state.seats))}</dd></div>
+          <div><dt>Name</dt><dd>${escapeHtml(state.name)}</dd></div>
+        </dl>
+        ${fallbackBtn}
+        <p class="rz-cal">Add to calendar: <a href="${cal.google}" target="_blank" rel="noreferrer">Google</a> · <a href="${cal.icsHref}" download="ammos-reservation.ics">Apple / Outlook</a></p>
+        <button type="button" class="booking-back" data-restart>Book another table</button>
+      </div>`;
   }
 
   function render() {
-    if (state.step === "times") mount.innerHTML = timesStep();
-    else if (state.step === "guest") mount.innerHTML = guestStep();
-    else if (state.step === "done") mount.innerHTML = doneStep();
-    else if (state.step === "cancelled") mount.innerHTML = cancelledStep();
-    else mount.innerHTML = searchStep();
+    let body;
+    if (state.step === 1) body = stepDateTime();
+    else if (state.step === 2) body = stepDetails();
+    else if (state.step === 3) body = stepReview();
+    else body = stepDone();
 
-    const focusTarget = mount.querySelector("[autofocus]");
-    if (focusTarget && state.step !== "search") focusTarget.focus();
+    mount.innerHTML = `${brand()}${state.step === "done" ? "" : stepper()}${body}`;
+
+    const focusTarget = mount.querySelector("input:not([type=hidden]):not(.reserve-trap), select:not([disabled])");
+    if (focusTarget && state.step !== 1) { /* avoid stealing focus on first open */ }
   }
 
-  async function loadTimes() {
-    setState({ busy: true, error: "" });
-    try {
-      const data = await callApi(`/api/availability?date=${encodeURIComponent(state.date)}&party=${state.party}`);
-      if (data.closed) {
-        setState({ busy: false, error: data.reason || "We are closed that day. Please choose another date." });
-        return;
-      }
-      setState({ busy: false, slots: data.slots, step: "times" });
-    } catch (error) {
-      setState({ busy: false, error: error.message });
-    }
+  function hhmmToMin(hhmm) {
+    const [h, m] = String(hhmm).split(":").map(Number);
+    return h * 60 + m;
   }
 
-  async function submitBooking(form) {
-    const data = new FormData(form);
-    setState({ busy: true, error: "" });
-    try {
-      const result = await callApi("/api/reservations", {
-        method: "POST",
-        body: JSON.stringify({
-          date: state.date,
-          time: state.time,
-          party: state.party,
-          name: data.get("name"),
-          email: data.get("email"),
-          phone: data.get("phone"),
-          notes: data.get("notes"),
-          website: data.get("website"),
-        }),
-      });
-      setState({ busy: false, booking: result.booking, step: "done" });
-    } catch (error) {
-      // A slot taken in the meantime sends the guest back to a fresh list.
-      if (error.status === 409) {
-        setState({ busy: false, error: error.message, step: "times" });
-        loadTimes();
-        return;
-      }
-      setState({ busy: false, error: error.message });
-    }
-  }
+  // ---- interactions ----
+  mount.addEventListener("change", (event) => {
+    const t = event.target;
+    if (t.name === "date") { state.date = t.value; state.time = ""; state.errors = {}; render(); }
+    else if (t.name === "time") { state.time = t.value; render(); }
+    else if (t.name === "seats") { state.seats = Number(t.value); }
+  });
 
   mount.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (state.busy) return;
     const form = event.target;
-    if (form.dataset.step === "search") {
+    if (form.dataset.step === "1") {
       const data = new FormData(form);
-      state.party = Number(data.get("party"));
-      state.date = String(data.get("date"));
-      if (!state.date) { setState({ error: "Please choose a date." }); return; }
-      loadTimes();
-    } else if (form.dataset.step === "guest") {
-      if (!form.reportValidity()) return;
-      submitBooking(form);
+      state.date = String(data.get("date") || "");
+      state.seats = Number(data.get("seats") || state.seats);
+      state.time = String(data.get("time") || state.time);
+      if (!state.date) return setState({ errors: { step1: "Please choose a date." } });
+      if (!state.time) return setState({ errors: { step1: "Please choose a time." } });
+      setState({ step: 2, errors: {} });
+    } else if (form.dataset.step === "2") {
+      const data = new FormData(form);
+      if (String(data.get("website") || "").trim()) return; // honeypot
+      const name = String(data.get("name") || "").trim();
+      const email = String(data.get("email") || "").trim();
+      const phone = String(data.get("phone") || "").trim();
+      const notes = String(data.get("notes") || "").trim();
+      const errors = {};
+      if (!name) errors.name = "Please enter your name.";
+      if (!EMAIL_RE.test(email)) errors.email = "Please enter a valid email address.";
+      if (phoneDigits(phone).length < 7) errors.phone = "The phone number is incorrect.";
+      Object.assign(state, { name, email, phone, notes });
+      if (Object.keys(errors).length) return setState({ errors });
+      setState({ step: 3, errors: {} });
     }
   });
 
-  mount.addEventListener("click", (event) => {
-    const slot = event.target.closest(".slot:not(.is-full)");
-    if (slot) { setState({ time: slot.dataset.time, step: "guest", error: "" }); return; }
+  mount.addEventListener("click", async (event) => {
     const back = event.target.closest("[data-back]");
-    if (back) {
-      const target = back.dataset.back;
-      if (target === "search") setState({ step: "search", error: "", time: null, booking: null });
-      else setState({ step: target, error: "" });
+    if (back) return setState({ step: Number(back.dataset.back), errors: {} });
+
+    const goto = event.target.closest("[data-goto]");
+    if (goto) {
+      const n = Number(goto.dataset.goto);
+      if (n < (state.step === "done" ? 4 : state.step)) setState({ step: n, errors: {} });
+      return;
+    }
+
+    if (event.target.closest("[data-restart]")) {
+      return setState({ step: 1, date: "", time: "", name: "", email: "", phone: "", notes: "", ref: "", sendResult: null, errors: {} });
+    }
+
+    if (event.target.closest("[data-complete]")) {
+      if (state.busy) return;
+      const ref = state.ref || makeReference(state.date);
+      setState({ busy: true, ref, errors: {} });
+      const b = {
+        ref, date: state.date, time: state.time, timeLabel: minutesToLabel(hhmmToMin(state.time)),
+        seats: state.seats, name: state.name, email: state.email, phone: state.phone, notes: state.notes,
+      };
+      const result = await sendReservationEmail(b);
+      setState({ busy: false, sendResult: result, step: "done" });
     }
   });
-
-  async function runCancellation(id, token) {
-    mount.innerHTML = `${header("One moment", "Cancelling your booking")}`;
-    try {
-      const result = await callApi("/api/cancel", {
-        method: "POST",
-        body: JSON.stringify({ id, token }),
-      });
-      setState({ booking: result.booking, step: "cancelled" });
-    } catch (error) {
-      setState({ step: "search", error: error.message });
-    }
-  }
 
   render();
-  return { reset: () => setState({ step: "search", error: "", time: null, booking: null }), runCancellation };
+  return { reset: () => setState({ step: 1, date: "", time: "", name: "", email: "", phone: "", notes: "", ref: "", sendResult: null, errors: {} }) };
 }
 
 const bookingWidgets = new Map();
@@ -654,11 +801,11 @@ document.querySelectorAll("[data-booking]").forEach((mount) => {
 /* ---------------- Popup wiring ---------------- */
 
 const reserveDialog = document.querySelector(".reserve-dialog");
-const dialogWidget = bookingWidgets.get(reserveDialog.querySelector("[data-booking]"));
-const pageWidget = bookingWidgets.get(document.querySelector("#page-content [data-booking]"));
+const dialogWidget = reserveDialog ? bookingWidgets.get(reserveDialog.querySelector("[data-booking]")) : null;
 
 function openReserve() {
   setMenu(false);
+  if (dialogWidget) dialogWidget.reset();
   reserveDialog.showModal();
   document.body.classList.add("menu-open");
 }
@@ -670,23 +817,15 @@ document.addEventListener("click", (event) => {
   openReserve();
 });
 
-reserveDialog.querySelector(".reserve-close").addEventListener("click", () => reserveDialog.close());
-reserveDialog.addEventListener("click", (event) => {
-  if (event.target === reserveDialog) reserveDialog.close();
-});
-reserveDialog.addEventListener("close", () => document.body.classList.remove("menu-open"));
+if (reserveDialog) {
+  reserveDialog.querySelector(".reserve-close").addEventListener("click", () => reserveDialog.close());
+  reserveDialog.addEventListener("click", (event) => {
+    if (event.target === reserveDialog) reserveDialog.close();
+  });
+  reserveDialog.addEventListener("close", () => document.body.classList.remove("menu-open"));
+}
 
 if (window.location.hash === "#reserve" && currentPath !== "/book-a-table/") openReserve();
 window.addEventListener("hashchange", () => {
   if (window.location.hash === "#reserve" && currentPath !== "/book-a-table/") openReserve();
 });
-
-/* A cancellation link from a confirmation email. */
-const params = new URLSearchParams(window.location.search);
-if (params.get("cancel") && params.get("token")) {
-  const target = pageWidget || dialogWidget;
-  if (target) {
-    if (!pageWidget) openReserve();
-    target.runCancellation(params.get("cancel"), params.get("token"));
-  }
-}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Bookings | Ammos Estiatorio</title>
+  <script>
+    // Staff shortcut: opens the bookings Google Sheet.
+    // Access is controlled by the sheet's Google sharing settings, not by this page.
+    var SHEET_URL = "https://docs.google.com/spreadsheets/d/1KOUuS-UPPhiNH3G5zzIMWg422ibCUTj67lDk3JaHrw0/edit?gid=795709550#gid=795709550";
+    if (SHEET_URL.indexOf("https://") === 0) window.location.replace(SHEET_URL);
+  </script>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+           font-family: "Helvetica Neue", Arial, sans-serif; background: #f7f5f0; color: #15171a; text-align: center; }
+    a { color: #8d6f42; }
+  </style>
+</head>
+<body>
+  <p>Opening the bookings sheet… If nothing happens, <a id="go" href="#">click here</a>.</p>
+  <script>document.getElementById("go").href = SHEET_URL;</script>
+</body>
+</html>

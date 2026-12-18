@@ -1,0 +1,27 @@
+BOOKING SHEET SETUP (about 10 minutes, one time, in the restaurant's Google account)
+
+1. Go to sheets.new (signed in as the restaurant's Google account). Name the sheet "Ammos Bookings".
+
+2. Extensions > Apps Script. Delete the default code, paste all of Code.gs, Save.
+   Check NOTIFY_EMAIL (line 6) is the inbox that should receive booking alerts.
+
+3. Deploy > New deployment > type: Web app
+   Execute as: Me    Who has access: Anyone
+   Deploy, then Authorize access and Allow.
+   (If Google says "unverified app": Advanced > Go to project (unsafe) > Allow.)
+
+4. Copy the Web app URL (https://script.google.com/macros/s/.../exec).
+   Put it in script.js as BOOKING_SCRIPT_URL.
+
+5. Make one booking on the site, then in Apps Script pick "styleSheet" next to Run and press Run once.
+   That styles the Bookings tab.
+
+6. Put the sheet's Bookings-tab URL in bookings/index.html as SHEET_URL.
+   Keep the sheet's sharing on "Restricted" and add only staff accounts.
+
+CHANGING THE CODE LATER
+- After any edit in Apps Script: Save, then Deploy > Manage deployments > Edit (pencil)
+  > Version: New version > Deploy. The URL stays the same.
+
+LIMITS
+- A free Gmail account can send about 100 emails a day (2 per booking). Google Workspace: about 1500.
