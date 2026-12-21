@@ -5,20 +5,83 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <title>Bookings | Ammos Estiatorio</title>
-  <script>
-    // Staff shortcut: opens the bookings Google Sheet.
-    // Access is controlled by the sheet's Google sharing settings, not by this page.
-    var SHEET_URL = "https://docs.google.com/spreadsheets/d/1KOUuS-UPPhiNH3G5zzIMWg422ibCUTj67lDk3JaHrw0/edit?gid=795709550#gid=795709550";
-    if (SHEET_URL.indexOf("https://") === 0) window.location.replace(SHEET_URL);
-  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:wght@400;500&family=Inter:wght@400;500&display=swap" rel="stylesheet">
   <style>
-    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-           font-family: "Helvetica Neue", Arial, sans-serif; background: #f7f5f0; color: #15171a; text-align: center; }
-    a { color: #8d6f42; }
+    :root { --ink:#15171a; --cream:#f7f5f0; --gold:#b08d57; --gold-dark:#8d6f42; --muted:#71757a; --line:#e3dfd5; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 24px; font-family: Inter, "Helvetica Neue", Arial, sans-serif; color: var(--ink);
+      background: rgba(21,23,26,.88);
+    }
+    .gate {
+      width: 100%; max-width: 380px; padding: 40px 34px 34px; text-align: center;
+      background: linear-gradient(180deg, #fbfaf7 0%, var(--cream) 100%);
+      box-shadow: 0 30px 80px rgba(0,0,0,.35);
+    }
+    .gate img { width: 150px; height: auto; display: block; margin: 0 auto 14px; }
+    h1 { margin: 0 0 6px; font-family: "Bodoni Moda", Georgia, serif; font-weight: 400; font-size: 30px; }
+    .sub { margin: 0 0 22px; color: var(--muted); font-size: 11px; letter-spacing: .2em; text-transform: uppercase; }
+    .rule { width: 48px; height: 1px; margin: 0 auto 24px; border: 0; background: var(--gold); }
+    label { display: block; margin-bottom: 8px; text-align: left; font-size: 10px; letter-spacing: .16em; text-transform: uppercase; }
+    input {
+      width: 100%; min-height: 48px; padding: 0 14px; font: inherit; font-size: 15px;
+      border: 1px solid var(--line); background: #fff; outline: none;
+    }
+    input:focus { border-color: var(--gold); }
+    button {
+      width: 100%; min-height: 50px; margin-top: 16px; border: 1px solid var(--ink); cursor: pointer;
+      color: var(--cream); background: var(--ink); font: inherit; font-size: 11px; letter-spacing: .2em; text-transform: uppercase;
+    }
+    button:hover { background: var(--gold-dark); border-color: var(--gold-dark); }
+    button[disabled] { opacity: .6; cursor: progress; }
+    .error { min-height: 18px; margin: 12px 0 0; color: #9d3b35; font-size: 13px; }
   </style>
 </head>
 <body>
-  <p>Opening the bookings sheet… If nothing happens, <a id="go" href="#">click here</a>.</p>
-  <script>document.getElementById("go").href = SHEET_URL;</script>
+  <form class="gate" id="gate" novalidate>
+    <img src="/assets/logo.svg" alt="Ammos Estiatorio">
+    <h1>Bookings</h1>
+    <p class="sub">Staff only</p>
+    <hr class="rule">
+    <label for="pw">Password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit" id="go">Open bookings</button>
+    <p class="error" id="err" role="alert"></p>
+  </form>
+
+  <script>
+    const form = document.getElementById("gate");
+    const input = document.getElementById("pw");
+    const btn = document.getElementById("go");
+    const err = document.getElementById("err");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      err.textContent = "";
+      if (!input.value) { err.textContent = "Please enter the password."; return; }
+      btn.disabled = true;
+      btn.textContent = "Checking…";
+      try {
+        const response = await fetch("/api/bookings-access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: input.value }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data.url) {
+          window.location.replace(data.url);
+          return;
+        }
+        err.textContent = data.error || "Something went wrong. Please try again.";
+      } catch {
+        err.textContent = "Could not check the password. This works on the live site, not on localhost.";
+      }
+      btn.disabled = false;
+      btn.textContent = "Open bookings";
+      input.select();
+    });
+  </script>
 </body>
 </html>
